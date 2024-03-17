@@ -7,17 +7,15 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = {
+  outputs = inputs @ {
     self,
-    nixpkgs,
-    nixpkgs-unstable,
-    flake-utils,
+    ...
   }:
-    flake-utils.lib.eachDefaultSystem (system: let
-      pkgs = import nixpkgs {
+    inputs.flake-utils.lib.eachDefaultSystem (system: let
+      pkgs = import inputs.nixpkgs {
         inherit system;
       };
-      unstable = import nixpkgs-unstable {
+      unstable = import inputs.nixpkgs-unstable {
         inherit system;
       };
 
@@ -38,6 +36,7 @@
             unstable.rust-analyzer
             unstable.rustfmt
             unstable.clippy
+            # unstable.rustup
           ]
           ++ self.packages."${system}".default.nativeBuildInputs;
         shellHook = ''
