@@ -97,6 +97,9 @@ configma sync
 ```
 
 # todo
+- [ ] template system
+  - file names like `configma.toml:my-tag`
+  - templates have something like `^!{my-tag}` which get replaced with the contents of that file
 - [ ] allow using multiple profiles at once
   - [x] rename profiles to 'modules' as it would make more sense
   - [x] store a list of modules in module file
@@ -110,7 +113,7 @@ configma sync
     - git ignore profile.active
   - [ ] allow specifying source of modules (some can be stored in private repos / people can share base modules)
     - [x] full paths
-    - [ ] relative paths from the repo
+    - [ ] have multiple repos contain modules, and allow specifying relative paths of modules from repo paths
   - [ ] allow disabling modules
     - maybe a disable command
     - maybe save the list of active modules somewhere and check for missing modules in config and update accordingly
