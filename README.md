@@ -29,12 +29,40 @@ Worried about data loss? The -f flag enables you to force sync or apply a config
 
 # How to use
 ### Installation
+#### Cargo
 Clone this repository, navigate to the Configma directory and Install Configma using Cargo.
 ```zsh
 git clone https://github.com/thrombe/configma
 cd configma
 cargo install --path .
 ````
+
+#### Nix
+Try it out
+```zsh
+nix run github:thrombe/configma
+```
+
+Else add the following to your nix flake
+```nix
+{
+  inputs = {
+    ...
+
+    # define flake input
+    configma.url = "github:thrombe/configma";
+  };
+
+  ...
+
+    # then add it to your environment packages
+    packages = [
+      inputs.configma.packages."${system}".default
+    ];
+
+  ...
+}
+```
 
 ### Create a new profile
 Set up a new profile by creating the Configma configuration file.
