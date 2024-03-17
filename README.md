@@ -20,14 +20,63 @@ Configma uses a '.configma.stub' file placed within symlinked directories to dif
 - Configma remove:
 Removing files from Configma is just as straightforward with `configma remove <path>`. Whether the path points to a file within your configs or the repository, Configma handles it correctly. This command restores the files/directories from the repository to their original places in your system, making management effortless.
 
+- Modules:
+A Module is set of files that can be overriden by modules with higher precedence. simply mentioning a module after another in config.toml gives the later module higher precedence. `configma sync` will figure out what files need to be synced and generate the correct symlinks for you.
+
 - Profiles:
-Profiles enable users to consolidate config files from various systems into a single repository. The currently applied profile data is stored in the '~/.config/configma/profile.active.toml' file, allowing users to seamlessly switch between profiles on each system using the `configma switch-profile <name>` command.
+Profiles enable users to consolidate config files from various systems into a single repository. A Profile is just a collection of multiple modules. The currently applied profile data is stored in the '~/.config/configma/profile.active.toml' file, allowing users to seamlessly switch between profiles on each system using the `configma switch-profile <name>` command.
 
 - Force sync:
 Worried about data loss? The -f flag enables you to force sync or apply a config profile, moving your current configs to a temporary directory to safeguard against accidents.
 
 
 # How to use
+### Example config
+~/.config/configma/config.toml
+```toml
+# this is treated as the default source of modules unless specified
+# i recommend using a separate directory for configma modules in your dotfiles repo
+repo = "~/.dotfiles/configma"
+
+# These are profiles. very handy if you have multiple devices, or if you like to rice your system
+# switching profiles will allow you to quickly switch your rice configurations
+[[profiles]]
+name = "my-laptop"
+# modules specified later have higher precedence.
+# modules with higher precedence will override files from other modules in case of a conflict
+# NOTE: you need to at least create a directory for each module specified here.
+#  configma will complain if it does not find any of the mentioned modules
+#  for example, here you need to create the directory '~/.dotfiles/configma/env'. after this,
+#  you can just use configma cli commands.
+modules = [
+  "env",
+  "private-env",
+  "tools",
+]
+
+# your desktop may use different modules than your laptop. so you can simply create a separate
+# profile for your desktop.
+# here, 'games' module may contain any configuration needed for game runners or even game savefiles.
+[[profiles]]
+name = "my-desktop"
+modules = [
+  "env",
+  "private-env",
+  "env-desktop",
+  "tools",
+  "games",
+]
+
+# this is an example of a module from a source outside your dotfiles repo
+# this is useful in cases where you don't want to upload your private secrets to github.
+# module sources do not need to be a git repo.
+# NOTE: `path` points to the directory parent to your module.
+#   In this case configma will look for '~/.dotfiles-private/configma/env-private'
+[[modules]]
+name = "env-private"
+path = "~/.dotfiles-private/configma"
+````
+
 ### Installation
 #### Cargo
 Clone this repository, navigate to the Configma directory and Install Configma using Cargo.
