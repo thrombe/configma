@@ -8,6 +8,7 @@ use profile::Profile;
 
 mod config;
 mod entry;
+mod flake;
 mod module;
 mod profile;
 
@@ -82,6 +83,12 @@ pub enum Command {
         #[arg(long, short, default_value_t = false)]
         force: bool,
     },
+
+    /// Manage nix flake inputs
+    Flake {
+        #[command(subcommand)]
+        action: flake::FlakeCommand,
+    },
 }
 
 // TODO: edit readme to remove stuff about a single file + other stuff
@@ -106,6 +113,10 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let ctx = Ctx::new(&cli, root_u, non_root_u)?;
+
+    if let Command::Flake { action } = &cli.command {
+        return flake::run(&ctx, action);
+    }
 
     if !ctx.profile_file.exists() {
         match &cli.command {
@@ -165,6 +176,7 @@ fn main() -> Result<()> {
 
             Profile::new(active_conf, required.clone(), &ctx)?
         }
+        Command::Flake { .. } => unreachable!(),
     };
 
     if ctx
@@ -217,6 +229,7 @@ fn main() -> Result<()> {
                 profile.add(src, &ctx, name)?;
             }
         }
+        Command::Flake { .. } => unreachable!(),
     }
 
     Ok(())
