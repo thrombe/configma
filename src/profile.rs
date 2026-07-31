@@ -124,7 +124,7 @@ impl Profile {
                             e.src
                         );
                     } else {
-                        return Err(err);
+                        eprintln!("Error syncing '{:?}': {}. Skipping...", e.src, err);
                     }
                 }
             }
