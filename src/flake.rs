@@ -115,6 +115,68 @@ fn get_root_inputs(lock_val: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn format_flake_ref(node: &Value) -> String {
+    let empty_obj = serde_json::Map::new();
+    let original = node.get("original").and_then(|v| v.as_object()).unwrap_or(&empty_obj);
+    let locked = node.get("locked").and_then(|v| v.as_object()).unwrap_or(&empty_obj);
+
+    let flake_type = original
+        .get("type")
+        .or_else(|| locked.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+
+    match flake_type {
+        "github" | "gitlab" | "sourcehut" | "git" => {
+            let owner = original
+                .get("owner")
+                .or_else(|| locked.get("owner"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let repo = original
+                .get("repo")
+                .or_else(|| locked.get("repo"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let ref_str = original
+                .get("ref")
+                .or_else(|| locked.get("ref"))
+                .and_then(|v| v.as_str());
+
+            if owner.is_empty() && repo.is_empty() {
+                format!("{}:unknown", flake_type)
+            } else if let Some(r) = ref_str {
+                format!("{}:{}/{}/{}", flake_type, owner, repo, r)
+            } else {
+                format!("{}:{}/{}", flake_type, owner, repo)
+            }
+        }
+        "path" => {
+            let path = original
+                .get("path")
+                .or_else(|| locked.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("path:{}", path)
+        }
+        "indirect" => {
+            let id = original
+                .get("id")
+                .or_else(|| locked.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("flake:{}", id)
+        }
+        _ => {
+            if let Some(url) = original.get("url").or_else(|| locked.get("url")).and_then(|v| v.as_str()) {
+                url.to_string()
+            } else {
+                format!("{}:unknown", flake_type)
+            }
+        }
+    }
+}
+
 fn remember(path_str: &str, one: bool, sources_json_path: &Path) -> Result<()> {
     let path = PathBuf::from(path_str);
     let canon_path = fs::canonicalize(&path)
@@ -199,11 +261,13 @@ fn update(auto: bool, sources_json_path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    // Standard update: find saved input from flake-sources.json
+    // Standard update: list all saved inputs from flake-sources.json formatted as:
+    // "nixpkgs github:nixos/nixpkgs/nixos-unstable /repo/path"
     let sources_config = FlakeSourcesConfig::load(sources_json_path)?;
 
     struct Candidate {
         source_path: String,
+        source_input_name: String,
         source_lock: Value,
         source_node_key: String,
         display: String,
@@ -212,10 +276,6 @@ fn update(auto: bool, sources_json_path: &Path) -> Result<()> {
     let mut candidates: Vec<Candidate> = Vec::new();
 
     for src in &sources_config.sources {
-        if !src.inputs.contains(&chosen_input) {
-            continue;
-        }
-
         let src_lock_path = Path::new(&src.path).join("flake.lock");
         if !src_lock_path.exists() {
             continue;
@@ -231,56 +291,57 @@ fn update(auto: bool, sources_json_path: &Path) -> Result<()> {
             Err(_) => continue,
         };
 
-        let node_key = match src_lock_val
-            .get("nodes")
-            .and_then(|n| n.get("root"))
-            .and_then(|r| r.get("inputs"))
-            .and_then(|i| i.get(&chosen_input))
-        {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Array(arr)) => match arr.first() {
-                Some(Value::String(s)) => s.clone(),
-                _ => continue,
-            },
-            _ => continue,
+        let inputs_to_check = if src.inputs.is_empty() {
+            get_root_inputs(&src_lock_val)
+        } else {
+            src.inputs.clone()
         };
 
-        if let Some(node) = src_lock_val.get("nodes").and_then(|n| n.get(&node_key)) {
-            let rev = node
-                .get("locked")
-                .and_then(|l| l.get("rev"))
-                .and_then(|r| r.as_str())
-                .unwrap_or("unknown");
+        for inp_name in &inputs_to_check {
+            let node_key = match src_lock_val
+                .get("nodes")
+                .and_then(|n| n.get("root"))
+                .and_then(|r| r.get("inputs"))
+                .and_then(|i| i.get(inp_name))
+            {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(arr)) => match arr.first() {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
 
-            let display = format!("{} (rev: {})", src.path, rev);
-            candidates.push(Candidate {
-                source_path: src.path.clone(),
-                source_lock: src_lock_val,
-                source_node_key: node_key,
-                display,
-            });
+            if let Some(node) = src_lock_val.get("nodes").and_then(|n| n.get(&node_key)) {
+                let ref_str = format_flake_ref(node);
+                let display = format!("{} {} {}", inp_name, ref_str, src.path);
+
+                candidates.push(Candidate {
+                    source_path: src.path.clone(),
+                    source_input_name: inp_name.clone(),
+                    source_lock: src_lock_val.clone(),
+                    source_node_key: node_key,
+                    display,
+                });
+            }
         }
     }
 
     if candidates.is_empty() {
         return Err(anyhow!(
-            "No saved sources found for input '{}' in flake-sources.json",
-            chosen_input
+            "No saved sources found in flake-sources.json"
         ));
     }
 
-    let selected_candidate = if candidates.len() == 1 {
-        &candidates[0]
-    } else {
-        let displays: Vec<String> = candidates.iter().map(|c| c.display.clone()).collect();
-        let selected_display = run_fzf(&displays, "Select source for update > ")?;
-        candidates
-            .iter()
-            .find(|c| c.display == selected_display)
-            .ok_or_else(|| anyhow!("Failed to match selected candidate"))?
-    };
+    let displays: Vec<String> = candidates.iter().map(|c| c.display.clone()).collect();
+    let selected_display = run_fzf(&displays, "Select saved input to copy > ")?;
 
-    // Copy locked information from selected candidate into current_lock_val
+    let selected_candidate = candidates
+        .iter()
+        .find(|c| c.display == selected_display)
+        .ok_or_else(|| anyhow!("Failed to match selected candidate"))?;
+
+    // Copy locked information from selected candidate into current_lock_val under chosen_input
     let target_node_key = match current_lock_val
         .get("nodes")
         .and_then(|n| n.get("root"))
@@ -329,8 +390,8 @@ fn update(auto: bool, sources_json_path: &Path) -> Result<()> {
     fs::write(&current_lock_path, updated_lock_str)?;
 
     println!(
-        "Successfully updated input '{}' in flake.lock from {}",
-        chosen_input, selected_candidate.source_path
+        "Successfully updated input '{}' in flake.lock from {} ({})",
+        chosen_input, selected_candidate.source_path, selected_candidate.source_input_name
     );
 
     Ok(())

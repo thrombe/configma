@@ -6,10 +6,7 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = inputs @ {
-    self,
-    ...
-  }:
+  outputs = inputs @ {self, ...}:
     inputs.flake-utils.lib.eachDefaultSystem (system: let
       pkgs = import inputs.nixpkgs {
         inherit system;
@@ -24,6 +21,7 @@
         src = pkgs.lib.cleanSource ./.;
 
         nativeBuildInputs = [];
+        buildInputs = with pkgs; [fzf];
       };
 
       devShells.default = pkgs.mkShell {
