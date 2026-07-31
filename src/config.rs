@@ -108,7 +108,7 @@ impl Ctx {
 
     pub fn escalate_privileges(&self) -> Result<Privilege<'_>> {
         let Some(root) = &self.root_user else {
-            return Err(anyhow!("No root privileges"));
+            return Err(crate::Error::InsufficientPrivilege.into());
         };
 
         unistd::setegid(unistd::Gid::from_raw(root.primary_group_id()))?;

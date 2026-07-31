@@ -12,6 +12,19 @@ mod flake;
 mod module;
 mod profile;
 
+#[derive(thiserror::Error, Debug)]
+pub enum Error {
+    #[error("insufficient privilege: root permissions required")]
+    InsufficientPrivilege,
+}
+
+pub fn is_insufficient_privilege(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Error>()
+        .map(|e| matches!(e, Error::InsufficientPrivilege))
+        .unwrap_or(false)
+}
+
+
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct Cli {

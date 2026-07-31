@@ -117,7 +117,16 @@ impl Profile {
                 }
                 synced.insert(src);
 
-                self.sync_entry(&e, force, ctx)?;
+                if let Err(err) = self.sync_entry(&e, force, ctx) {
+                    if crate::is_insufficient_privilege(&err) {
+                        eprintln!(
+                            "Error: insufficient privilege for '{:?}': root permissions required. Skipping...",
+                            e.src
+                        );
+                    } else {
+                        return Err(err);
+                    }
+                }
             }
         }
 
@@ -127,25 +136,29 @@ impl Profile {
     }
 
     fn sync_entry(&self, e: &Entry, force: bool, ctx: &Ctx) -> Result<()> {
-        let privilege = e.get_priv(ctx)?;
-        fs::create_dir_all(e.src.parent().unwrap())?;
-        drop(privilege);
-
-        match (e.src.exists(), e.src.is_symlink()) {
-            (false, false) => {
-                println!(
-                    "creating symlink\n  src: {:?}\n  dst: {:?}",
-                    &e.src, &e.dest
-                );
-                e.symlink_to_src(ctx)?;
-                return Ok(());
-            }
-            (true, true) => {
-                if e.src.canonicalize()? == e.dest {
+        if e.src.is_symlink() {
+            if let Ok(target) = e.src.canonicalize() {
+                if target == e.dest {
                     return Ok(());
                 }
             }
-            _ => {}
+        }
+
+        if let Some(parent) = e.src.parent() {
+            if !parent.exists() {
+                let privilege = e.get_priv(ctx)?;
+                fs::create_dir_all(parent)?;
+                drop(privilege);
+            }
+        }
+
+        if !e.src.exists() && !e.src.is_symlink() {
+            println!(
+                "creating symlink\n  src: {:?}\n  dst: {:?}",
+                &e.src, &e.dest
+            );
+            e.symlink_to_src(ctx)?;
+            return Ok(());
         }
 
         println!(

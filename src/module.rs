@@ -101,7 +101,16 @@ impl Module {
             }
 
             println!("deleting symlink: {:?}\n", &e.src);
-            e.rm_src_file(ctx)?;
+            if let Err(err) = e.rm_src_file(ctx) {
+                if crate::is_insufficient_privilege(&err) {
+                    eprintln!(
+                        "Error: insufficient privilege to remove symlink '{:?}': root permissions required. Skipping...",
+                        &e.src
+                    );
+                } else {
+                    return Err(err);
+                }
+            }
         }
 
         Ok(())

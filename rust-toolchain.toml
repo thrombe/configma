@@ -1,0 +1,4 @@
+[toolchain]
+channel = "1.73"
+components = ["rust-analyzer", "rustfmt", "clippy", "rust-src"]
+
