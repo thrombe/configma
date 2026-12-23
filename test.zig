@@ -1376,6 +1376,48 @@ test "autostart entries run in their configured cwd" {
     try std.testing.expectEqualStrings(work_abs, std.mem.trimEnd(u8, probe, "\n"));
 }
 
+test "autostart entries can set environment variables" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-env");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    const work = try td.sub("work");
+    try cwd.createDirPath(io, work);
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{
+            .name = "one",
+            .cwd = work,
+            .env = &.{ "FOO=bar", "EMPTY=" },
+            .shell = "echo $FOO > one.txt; echo x$EMPTY > empty.txt",
+        },
+        .{
+            .name = "two",
+            .cwd = work,
+            .env = &.{"FOO=probe"},
+            .wait_for = .{ .cmd = &.{ "sh", "-c", "test \"$FOO\" = probe" }, .timeout_ms = 5000 },
+            .shell = "echo $FOO > two.txt",
+        },
+        .{
+            .name = "three",
+            .cwd = work,
+            .shell = "echo x$FOO > three.txt",
+        },
+    } });
+
+    try autostart.run(&ctx, &env, .{ .run = .{} });
+
+    try expectFileContent(alloc, try std.fs.path.join(alloc, &.{ work, "one.txt" }), "bar\n");
+    try expectFileContent(alloc, try std.fs.path.join(alloc, &.{ work, "empty.txt" }), "x\n");
+    try expectFileContent(alloc, try std.fs.path.join(alloc, &.{ work, "two.txt" }), "probe\n");
+    try expectFileContent(alloc, try std.fs.path.join(alloc, &.{ work, "three.txt" }), "x\n");
+}
+
 test "autostart daemon is a singleton and can be stopped" {
     var arena_state = arenaFor(std.testing.allocator);
     defer arena_state.deinit();
@@ -1501,6 +1543,11 @@ test "autostart validates entries and selections" {
         .{ .name = "", .cmd = &.{"true"} },
     } });
     try std.testing.expectError(error.EmptyEntryName, autostart.run(&ctx, &env, .{ .run = .{} }));
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "e", .cmd = &.{"true"}, .env = &.{"NOEQUALS"} },
+    } });
+    try std.testing.expectError(error.InvalidEnv, autostart.run(&ctx, &env, .{ .run = .{} }));
 
     try writeAutostartConfig(alloc, td, .{ .entries = &.{
         .{ .name = "wf", .cmd = &.{"true"}, .wait_for = .{ .cmd = &.{}, .timeout_ms = 10 } },

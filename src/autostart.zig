@@ -26,6 +26,8 @@ pub const Entry = struct {
     cmd: []const []const u8 = &.{},
     shell: ?[]const u8 = null,
     cwd: ?[]const u8 = null,
+    /// extra environment variables as "KEY=VALUE" strings
+    env: []const []const u8 = &.{},
     kind: Kind = .oneshot,
     wait_for: ?WaitFor = null,
     delay_ms: ?u64 = null,
@@ -178,6 +180,11 @@ const Session = struct {
             if (e.cmd.len == 0 and e.shell == null) return error.MissingCommand;
             if (e.cmd.len > 0 and e.shell != null) return error.ConflictingCommand;
 
+            for (e.env) |kv| {
+                const eq = std.mem.indexOfScalar(u8, kv, '=') orelse return error.InvalidEnv;
+                if (eq == 0) return error.InvalidEnv;
+            }
+
             if (e.wait_for) |wf| {
                 if (wf.cmd.len == 0) return error.InvalidWaitFor;
                 if (wf.timeout_ms == 0) return error.InvalidWaitFor;
@@ -276,7 +283,13 @@ const Session = struct {
         try w.flush();
     }
 
-    fn waitFor(self: *Session, wf: WaitFor, cwd: ?[]const u8, log_file: std.Io.File) !bool {
+    fn waitFor(
+        self: *Session,
+        wf: WaitFor,
+        cwd: ?[]const u8,
+        environ: *const std.process.Environ.Map,
+        log_file: std.Io.File,
+    ) !bool {
         const io = self.io;
         const start = std.Io.Timestamp.now(io, .awake);
 
@@ -290,7 +303,7 @@ const Session = struct {
                 .stdout = .ignore,
                 .stderr = .ignore,
                 .cwd = if (cwd) |p| .{ .path = p } else .inherit,
-                .environ_map = self.environ,
+                .environ_map = environ,
             }) catch |err| {
                 try self.writeFooter(log_file, "wait_for: failed to spawn probe: {s}", .{@errorName(err)});
                 return false;
@@ -413,9 +426,20 @@ fn runEntry(
 
     const entry_cwd: ?[]const u8 = if (e.cwd) |p| try util.expandTilde(alloc, s.home, p) else null;
 
+    var env_map: std.process.Environ.Map = undefined;
+    var environ: *const std.process.Environ.Map = s.environ;
+    if (e.env.len > 0) {
+        env_map = try s.environ.clone(alloc);
+        for (e.env) |kv| {
+            const eq = std.mem.indexOfScalar(u8, kv, '=').?;
+            try env_map.put(kv[0..eq], kv[eq + 1 ..]);
+        }
+        environ = &env_map;
+    }
+
     // wait for a readiness probe before doing anything else
     if (e.wait_for) |wf| {
-        const ready = try s.waitFor(wf, entry_cwd, log_file);
+        const ready = try s.waitFor(wf, entry_cwd, environ, log_file);
         if (!ready) {
             try s.writeFooter(log_file, "result: wait_for failed", .{});
             log_file.close(io);
@@ -456,7 +480,7 @@ fn runEntry(
         .stdout = .{ .file = log_file },
         .stderr = .{ .file = log_file },
         .cwd = if (entry_cwd) |p| .{ .path = p } else .inherit,
-        .environ_map = s.environ,
+        .environ_map = environ,
     }) catch |err| {
         try s.writeFooter(log_file, "result: failed to spawn: {s}", .{@errorName(err)});
         log_file.close(io);
