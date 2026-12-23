@@ -28,7 +28,7 @@ pub const FlakeSource = struct {
 };
 
 pub const FlakeSourcesConfig = struct {
-    sources: []FlakeSource = &.{},
+    sources: []const FlakeSource = &.{},
 
     pub fn load(alloc: std.mem.Allocator, io: std.Io, config_path: []const u8) !FlakeSourcesConfig {
         const content = std.Io.Dir.cwd().readFileAlloc(io, config_path, alloc, .unlimited) catch |err| switch (err) {
@@ -205,19 +205,32 @@ fn remember(
     const canon_str = canon_path;
 
     // Check if source already exists; if so, update inputs. Otherwise append at low priority.
-    var found = false;
-    for (sources_config.sources) |*existing| {
+    var existing_index: ?usize = null;
+    for (sources_config.sources, 0..) |existing, i| {
         if (std.mem.eql(u8, existing.path, canon_str)) {
-            for (inputs_to_remember) |inp| {
-                if (!containsStr(existing.inputs, inp)) {
-                    existing.inputs = try appendItem([]const u8, alloc, existing.inputs, inp);
-                }
-            }
-            found = true;
+            existing_index = i;
             break;
         }
     }
-    if (!found) {
+
+    if (existing_index) |index| {
+        const existing = sources_config.sources[index];
+
+        var new_inputs = existing.inputs;
+        for (inputs_to_remember) |inp| {
+            if (!containsStr(new_inputs, inp)) {
+                new_inputs = try appendItem([]const u8, alloc, new_inputs, inp);
+            }
+        }
+
+        sources_config.sources = try replaceItem(
+            FlakeSource,
+            alloc,
+            sources_config.sources,
+            index,
+            .{ .path = existing.path, .inputs = new_inputs },
+        );
+    } else {
         const new_source: FlakeSource = .{
             .path = canon_str,
             .inputs = inputs_to_remember,
@@ -484,5 +497,18 @@ fn appendItem(
     const out = try alloc.alloc(T, slice.len + 1);
     @memcpy(out[0..slice.len], slice);
     out[slice.len] = item;
+    return out;
+}
+
+fn replaceItem(
+    comptime T: type,
+    alloc: std.mem.Allocator,
+    slice: []const T,
+    index: usize,
+    item: T,
+) ![]T {
+    const out = try alloc.alloc(T, slice.len);
+    @memcpy(out, slice);
+    out[index] = item;
     return out;
 }

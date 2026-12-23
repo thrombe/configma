@@ -1,6 +1,7 @@
 const std = @import("std");
 const utils = @import("utils");
 
+const autostart = @import("autostart.zig");
 const config = @import("config.zig");
 const flake = @import("flake.zig");
 const profile_mod = @import("profile.zig");
@@ -117,6 +118,17 @@ pub const Command = union(enum) {
             .command = .{ .inlined = true },
         };
     },
+
+    /// Manage session autostart entries
+    autostart: struct {
+        command: autostart.AutostartCommand,
+
+        pub const description = "Manage session autostart entries";
+
+        pub const options = .{
+            .command = .{ .inlined = true },
+        };
+    },
 };
 
 fn containsStr(haystack: []const []const u8, needle: []const u8) bool {
@@ -202,6 +214,14 @@ fn run(init: std.process.Init) !void {
         return flake.run(&ctx, cli.command.flake.command);
     }
 
+    if (cli.command == .autostart) {
+        autostart.run(&ctx, env, cli.command.autostart.command) catch |err| {
+            util.eprint(io, "autostart: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        return;
+    }
+
     if (!util.exists(io, ctx.profile_file)) {
         switch (cli.command) {
             .@"new-profile" => |c| {
@@ -247,7 +267,7 @@ fn run(init: std.process.Init) !void {
             break :blk try profile_mod.Profile.init(active_conf, required, &ctx);
         },
 
-        .flake => unreachable,
+        .flake, .autostart => unreachable,
     };
 
     if (ctx.conf.default_module) |m| {
@@ -305,6 +325,6 @@ fn run(init: std.process.Init) !void {
             }
         },
 
-        .flake => unreachable,
+        .flake, .autostart => unreachable,
     }
 }

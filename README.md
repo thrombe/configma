@@ -135,6 +135,53 @@ Sync any changes made in the repo to the system.
 configma sync
 ```
 
+### Autostart
+`configma autostart` replaces a session autostart script (e.g. `~/.config/hypr/autostart.sh`).
+Entries live in `~/.config/configma/autostart.zon` and run in the order they are written.
+
+```zig
+.{
+    .entries = .{
+        // daemons are started and left running; they don't block the next entry
+        .{ .name = "nm-applet", .cmd = .{ "nm-applet", "--indicate" }, .kind = .daemon },
+
+        // oneshots run to completion before the next entry
+        .{
+            .name = "wallpaper",
+            .cmd = .{ "awww", "img", "~/wallpaper.png" },
+            .kind = .oneshot,
+            // retry until the daemon is ready instead of racing it
+            .wait_for = .{ .cmd = .{ "awww", "query" }, .timeout_ms = 5000 },
+        },
+
+        .{ .name = "hypridle", .cmd = .{ "hypridle" }, .kind = .daemon },
+    },
+}
+```
+
+Entry fields: `name`, `cmd` (argv) or `shell`, `kind` (`.oneshot` / `.daemon`), `wait_for`,
+`delay_ms`, `singleton`, `restart`, `daemonizes`.
+
+```zsh
+configma autostart run          # what Hyprland's exec-once calls
+configma autostart list
+configma autostart status
+configma autostart stop --all
+configma autostart restart --name hypridle
+configma autostart logs --name hypridle
+configma autostart edit
+configma autostart init
+```
+
+Each command gets its own log under `~/.local/state/configma/autostart/<timestamp>/NN-<name>.log`
+(with a `latest` symlink). Daemon pids are tracked in `$XDG_RUNTIME_DIR/configma/autostart`.
+Failures are logged and ignored by default, so one broken entry does not stop the rest.
+
+In Hyprland, replace the old script with:
+```conf
+exec-once = configma autostart run
+```
+
 # todo
 - [ ] template system
   - file names like `configma.zon:my-tag`

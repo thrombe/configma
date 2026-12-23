@@ -1,6 +1,6 @@
 .{
     .name = .configma,
-    .version = "0.1.0",
+    .version = "0.2.0",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0x836489f2d14b7b69,
     .dependencies = .{

@@ -9,6 +9,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const autostart = @import("src/autostart.zig");
 const config = @import("src/config.zig");
 const entry = @import("src/entry.zig");
 const flake = @import("src/flake.zig");
@@ -1264,4 +1265,276 @@ test "cli rejects bad input" {
         error.UnexpectedArgument,
         parseCliErr(alloc, &.{ "configma", "sync", "--nope" }),
     );
+}
+
+// ---------------------------------------------------------------------------
+// autostart
+
+fn writeAutostartConfig(
+    alloc: std.mem.Allocator,
+    td: TestDir,
+    cfg: autostart.AutoStartConfig,
+) !void {
+    var buf: std.Io.Writer.Allocating = .init(alloc);
+    defer buf.deinit();
+
+    try std.zon.stringify.serialize(cfg, .{ .whitespace = true }, &buf.writer);
+    try writeFileAt(try td.sub("cfg/autostart.zon"), buf.written());
+}
+
+fn testAutostartEnv(alloc: std.mem.Allocator, td: TestDir) !std.process.Environ.Map {
+    var env = std.process.Environ.Map.init(alloc);
+    errdefer env.deinit();
+
+    // the autostart code reads these once at the start of a run
+    try env.put("XDG_STATE_HOME", try td.sub("state"));
+    try env.put("XDG_RUNTIME_DIR", try td.sub("runtime"));
+    return env;
+}
+
+fn latestRunDir(alloc: std.mem.Allocator, td: TestDir) ![]const u8 {
+    return readLinkAt(alloc, try td.sub("state/configma/autostart/latest"));
+}
+
+fn latestSummary(alloc: std.mem.Allocator, td: TestDir) ![]const u8 {
+    const run_dir = try latestRunDir(alloc, td);
+    return readFileAt(alloc, try std.fs.path.join(alloc, &.{ run_dir, "summary.log" }));
+}
+
+fn latestEntryLog(
+    alloc: std.mem.Allocator,
+    td: TestDir,
+    index: usize,
+    name: []const u8,
+) ![]const u8 {
+    const run_dir = try latestRunDir(alloc, td);
+    const file = try std.fmt.allocPrint(alloc, "{d:0>2}-{s}.log", .{ index, name });
+    return readFileAt(alloc, try std.fs.path.join(alloc, &.{ run_dir, file }));
+}
+
+test "autostart runs entries in order, blocks on oneshots and logs each one" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-run");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    const order = try td.sub("order.txt");
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "first", .cmd = &.{ "sh", "-c", try std.fmt.allocPrint(alloc, "echo a >> {s}", .{order}) } },
+        .{ .name = "second", .cmd = &.{ "sh", "-c", try std.fmt.allocPrint(alloc, "echo b >> {s}", .{order}) } },
+        .{ .name = "failing", .cmd = &.{ "sh", "-c", "exit 3" } },
+        .{ .name = "third", .cmd = &.{ "sh", "-c", try std.fmt.allocPrint(alloc, "echo c >> {s}", .{order}) } },
+    } });
+
+    try autostart.run(&ctx, &env, .{ .run = .{} });
+
+    // order proves that oneshots block and that the failure was ignored
+    try expectFileContent(alloc, order, "a\nb\nc\n");
+
+    const summary = try latestSummary(alloc, td);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "failed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "third") != null);
+
+    const failing_log = try latestEntryLog(alloc, td, 2, "failing");
+    try std.testing.expect(std.mem.indexOf(u8, failing_log, "# result: exit 3") != null);
+}
+
+test "autostart entries run in their configured cwd" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-cwd");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    const work = try std.fs.path.join(alloc, &.{ ctx.home_dir, "work" });
+    try cwd.createDirPath(io, work);
+    const work_abs = try canon(alloc, work);
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "pwd", .cwd = "~/work", .shell = "pwd > out.txt" },
+        .{
+            .name = "probe",
+            .cwd = "~/work",
+            .shell = "pwd > probe.txt",
+            .wait_for = .{ .cmd = &.{ "sh", "-c", "test -f out.txt" }, .timeout_ms = 5000 },
+        },
+    } });
+
+    try autostart.run(&ctx, &env, .{ .run = .{} });
+
+    const out = try readFileAt(alloc, try std.fs.path.join(alloc, &.{ work, "out.txt" }));
+    try std.testing.expectEqualStrings(work_abs, std.mem.trimEnd(u8, out, "\n"));
+    const probe = try readFileAt(alloc, try std.fs.path.join(alloc, &.{ work, "probe.txt" }));
+    try std.testing.expectEqualStrings(work_abs, std.mem.trimEnd(u8, probe, "\n"));
+}
+
+test "autostart daemon is a singleton and can be stopped" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-daemon");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "sleeper", .cmd = &.{ "sleep", "30" }, .kind = .daemon },
+    } });
+
+    // never leave the sleep behind if an assertion fails
+    defer autostart.run(&ctx, &env, .{ .stop = .{ .all = true } }) catch {};
+
+    try autostart.run(&ctx, &env, .{ .run = .{} });
+
+    const pid_path = try td.sub("runtime/configma/autostart/sleeper.pid");
+    try std.testing.expect(util.exists(io, pid_path));
+
+    // a second run must not start a second daemon
+    try autostart.run(&ctx, &env, .{ .run = .{} });
+    const summary = try latestSummary(alloc, td);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "already_running") != null);
+
+    try autostart.run(&ctx, &env, .{ .stop = .{ .name = "sleeper" } });
+    try std.testing.expect(!util.exists(io, pid_path));
+}
+
+test "autostart wait_for gates an entry and times out" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-wait-for");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    const ready = try td.sub("ready.txt");
+    try writeFileAt(ready, "x");
+    const missing = try td.sub("missing.txt");
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{
+            .name = "ready",
+            .cmd = &.{ "sh", "-c", "exit 0" },
+            .wait_for = .{ .cmd = &.{ "test", "-f", ready }, .timeout_ms = 1000 },
+        },
+        .{
+            .name = "never",
+            .cmd = &.{ "sh", "-c", "exit 0" },
+            .wait_for = .{ .cmd = &.{ "test", "-f", missing }, .timeout_ms = 100 },
+        },
+    } });
+
+    try autostart.run(&ctx, &env, .{ .run = .{} });
+
+    const ready_log = try latestEntryLog(alloc, td, 0, "ready");
+    try std.testing.expect(std.mem.indexOf(u8, ready_log, "wait_for: ready after") != null);
+
+    const summary = try latestSummary(alloc, td);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "wait_for_failed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "never") != null);
+}
+
+test "autostart reports early daemon exit and accepts forking daemons" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-daemon-exit");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "bad-daemon", .cmd = &.{ "sh", "-c", "exit 7" }, .kind = .daemon },
+        .{ .name = "fork-daemon", .cmd = &.{ "sh", "-c", "exit 0" }, .kind = .daemon, .daemonizes = true },
+    } });
+
+    try autostart.run(&ctx, &env, .{ .run = .{} });
+
+    const summary = try latestSummary(alloc, td);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "failed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "bad-daemon") != null);
+    try std.testing.expect(std.mem.indexOf(u8, summary, "fork-daemon") != null);
+
+    // neither one is left with a pidfile
+    try expectNoPath(try td.sub("runtime/configma/autostart/bad-daemon.pid"));
+    try expectNoPath(try td.sub("runtime/configma/autostart/fork-daemon.pid"));
+}
+
+test "autostart validates entries and selections" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-validate");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "dup", .cmd = &.{"true"} },
+        .{ .name = "dup", .cmd = &.{"true"} },
+    } });
+    try std.testing.expectError(error.DuplicateEntryName, autostart.run(&ctx, &env, .{ .run = .{} }));
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "both", .cmd = &.{"true"}, .shell = "true" },
+    } });
+    try std.testing.expectError(error.ConflictingCommand, autostart.run(&ctx, &env, .{ .run = .{} }));
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "none" },
+    } });
+    try std.testing.expectError(error.MissingCommand, autostart.run(&ctx, &env, .{ .run = .{} }));
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "", .cmd = &.{"true"} },
+    } });
+    try std.testing.expectError(error.EmptyEntryName, autostart.run(&ctx, &env, .{ .run = .{} }));
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "wf", .cmd = &.{"true"}, .wait_for = .{ .cmd = &.{}, .timeout_ms = 10 } },
+    } });
+    try std.testing.expectError(error.InvalidWaitFor, autostart.run(&ctx, &env, .{ .run = .{} }));
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "ok", .cmd = &.{"true"} },
+    } });
+    try std.testing.expectError(error.EntryNotFound, autostart.run(&ctx, &env, .{ .run = .{ .only = "nope" } }));
+    try std.testing.expectError(error.NothingSelected, autostart.run(&ctx, &env, .{ .stop = .{} }));
+}
+
+test "autostart dry run writes nothing and init creates a usable config" {
+    var arena_state = arenaFor(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const td = try TestDir.init(alloc, "autostart-dry-init");
+    var ctx = try testCtx(alloc, td.path);
+    var env = try testAutostartEnv(alloc, td);
+    defer env.deinit();
+
+    try writeAutostartConfig(alloc, td, .{ .entries = &.{
+        .{ .name = "one", .cmd = &.{ "sh", "-c", "exit 0" } },
+    } });
+
+    try autostart.run(&ctx, &env, .{ .run = .{ .@"dry-run" = true } });
+    try expectNoPath(try td.sub("state"));
+
+    try cwd.deleteFile(io, try td.sub("cfg/autostart.zon"));
+    try autostart.run(&ctx, &env, .init);
+    try std.testing.expect(util.exists(io, try td.sub("cfg/autostart.zon")));
+
+    // the generated config parses (and dry run does not spawn anything from it)
+    try autostart.run(&ctx, &env, .{ .run = .{ .@"dry-run" = true } });
 }
