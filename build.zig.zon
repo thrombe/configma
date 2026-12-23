@@ -1,0 +1,17 @@
+.{
+    .name = .configma,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.0",
+    .fingerprint = 0x836489f2d14b7b69,
+    .dependencies = .{
+        .zhottem = .{
+            .url = "http://127.0.0.1:8000/thrombe/zhottem/archive/4cd1d34d5af4c8dab8d3ac828caf93716f94168c.tar.gz",
+            .hash = "zhottem-0.0.0-xijeEjb-MwBkmXZX0e4Ofe2TyqFgTWgIr549o4yGerI8",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

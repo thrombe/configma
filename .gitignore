@@ -1,9 +1,15 @@
+/.zig-cache
+/zig-out
+/zig-pkg
 /target
+/configma-rs/target
 result
 test_repo
 test_configs
 dumps
+profile.active.zon
 profile.active.toml
+config.zon
 config.toml
 .direnv
 # configma.toml
